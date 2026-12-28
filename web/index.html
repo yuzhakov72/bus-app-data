@@ -7685,6 +7685,45 @@ html.light:not(.ny-on) header{
     return changed;
   }
 
+  /* 1/4,1 (воскресенье): обновлён Google-лист — рейсы 9 и 10 маршрута 12
+     теперь без «Переправы» и «Берега», конечная «Спасательная станция (заезд)».
+     Заменяем сохранённый график 1/4,1 (вс) актуальной версией из каталога. */
+  function migrate41Route12Fix() {
+    if (prefGet("gs41r12") === "1") return false;
+    var d = gcData();
+    if (!d || !state.data || !Array.isArray(state.data.routes)) return false;
+    var it = null;
+    (d.items || []).forEach(function (x) {
+      if (String(x.c) === "1/4" && String(x.s) === "1" &&
+          dayKey(gcDaysText(x.d)) === dayKey("воскресенье")) it = x;
+    });
+    if (!it) return false;
+    var fresh = gcBuildRoute(it);
+    if (!fresh) return false;
+    var changed = false;
+    state.data.routes.forEach(function (r, i) {
+      var inf = r.info || {};
+      if (String(r.route) === "1" && String(inf.graph) === "4" && String(inf.shift) === "1" &&
+          dayKey(inf.days) === dayKey("воскресенье")) {
+        if (JSON.stringify(fresh) !== JSON.stringify(r)) {
+          state.data.routes[i] = fresh;
+          changed = true;
+        }
+      }
+    });
+    if (changed) {
+      state.curManual = null;
+      state.curHold = null;
+      state.curHoldKey = null;
+      gpsAt = -1;
+      gpsMin = 9999;
+      state.gpsArmed = -1;
+      saveData(state.data);
+    }
+    prefSet("gs41r12", "1");
+    return changed;
+  }
+
   /* Маршрут 4: убираем старые дубли и подтягиваем актуальные листы из каталога. */
   function migrateR4Clean() {
     if (prefGet("migr4clean") === "1") return false;
@@ -8179,6 +8218,7 @@ html.light:not(.ny-on) header{
     try { migrate41GoogleSheet(); } catch (e) {}
     try { migrate44GoogleSheet(); } catch (e) {}
     try { migrate12GoogleSheet(); } catch (e) {}
+    try { migrate41Route12Fix(); } catch (e) {}
     try { migrateFullSheetSync(); } catch (e) {}
     try { migrate10a(); } catch (e) {}
     try { migrate19(); } catch (e) {}
