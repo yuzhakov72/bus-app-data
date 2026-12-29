@@ -1,6 +1,6 @@
 /* Service worker веб-версии «Путевод» (Safari/PWA и другие браузеры).
    Версию кэша подставляет build-web.ps1 при каждой сборке. */
-var CACHE = 'putevod-web-f08783b4fe8c';
+var CACHE = 'putevod-web-e2923610b41c';
 var ASSETS = [
   './',
   './index.html',
