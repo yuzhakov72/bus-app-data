@@ -1882,7 +1882,7 @@ html.light:not(.ny-on) header{
     "г. Тобольск АВ", "Башкова поворот", "д. Башкова, магазин",
     "д. Ломаева, новостройка", "д. Ломаева", "Дачи \"Виктория-3\"",
     "Дачи Лайнер", "Кафе Шарк", "СТО", "РТС", "Автовокзал (7 мкр)",
-    "АЗС №352 (по требов.)", "Ворогушино, поворот", "Судоремонт", "Сумкино",
+    "АЗС №352 (по требов.)", "Ворогушино, поворот", "Судоремонт", "Сумкино", "Сумкинское кладбище",
     "ДК Водник", "Кафе \"Ивушка\" (по требов.)",
     "дер. Медведчикова",
     /* Маршрут 15/15Б: названия ровно как в Google-таблице */
@@ -5965,8 +5965,10 @@ html.light:not(.ny-on) header{
     return r;
   }
 
-  /* Обновить графики, добавленные из каталога, если в каталоге что-то поправили.
-     Трогаем только те, где остановки и времена совпадают (то есть водитель их не правил). */
+  /* Приводим сохранённые графики к актуальному каталогу (Google-таблицы).
+     Ручного редактирования расписания в приложении нет, поэтому при
+     изменении времён/остановок в каталоге сохранённый график просто
+     заменяется свежей версией — в том числе после обновления из облака. */
   function syncCatalogRoutes() {
     var d = gcData();
     if (!d || !state.data || !Array.isArray(state.data.routes)) return false;
@@ -5974,24 +5976,18 @@ html.light:not(.ny-on) header{
     state.data.routes.forEach(function (r, idx) {
       var inf = r.info || {};
       if (!inf.graph || !inf.shift) return;
-      var days = String(inf.days || "");
+      var days = dayKey(inf.days);
       var it = null;
       d.items.forEach(function (x) {
         if (it) return;
         if (String(x.r) === String(r.route) &&
             String(x.g) === String(inf.graph) &&
             String(x.s) === String(inf.shift) &&
-            dayKey(gcDaysText(x.d)) === dayKey(days)) it = x;
+            (dayKey(gcDaysText(x.d)) === days || dayKey(x.d) === days)) it = x;
       });
       if (!it) return;
       var fresh = gcBuildRoute(it);
       if (!fresh) return;
-      function sig(x) {
-        return JSON.stringify((x.runs || []).map(function (run) {
-          return (run.stops || []).map(function (s) { return [s[0], s[1], s[2] || ""]; });
-        }));
-      }
-      if (sig(fresh) !== sig(r)) return;
       if (JSON.stringify(fresh) !== JSON.stringify(r)) {
         state.data.routes[idx] = fresh;
         changed = true;
@@ -7112,6 +7108,123 @@ html.light:not(.ny-on) header{
     return changed;
   }
 
+  /* 9/5,1: у 107-го маршрута изменилось время на остановках, добавлена
+     «Сумкинское кладбище», первый перерыв — 08:44. Заменяем сохранённый
+     график 9/5 свежим из каталога, если водитель его не правил. */
+  function migrateR95Route107() {
+    if (prefGet("migr95_107") === "1") return false;
+    var d = gcData();
+    if (!d || !state.data || !Array.isArray(state.data.routes)) return false;
+    var it = null;
+    (d.items || []).forEach(function (x) {
+      if (String(x.c) === "9/5" && String(x.s) === "1") it = x;
+    });
+    if (!it) return false;
+    var fresh = gcBuildRoute(it);
+    if (!fresh) return false;
+    var wantDays = dayKey(gcDaysText(it.d));
+    var rawDays = dayKey(it.d);
+    var changed = false;
+    state.data.routes.forEach(function (r, i) {
+      var inf = r.info || {};
+      if (String(r.route) === "9" && String(inf.graph) === "5" && String(inf.shift) === "1" &&
+          (dayKey(inf.days) === wantDays || dayKey(inf.days) === rawDays)) {
+        var hasNew = false;
+        var old107 = false;
+        (r.runs || []).forEach(function (run) {
+          var stops = run.stops || [];
+          stops.forEach(function (s) {
+            if (String(s[0]) === "Сумкинское кладбище") hasNew = true;
+          });
+          if (String(run.route || "") === "107" || /107/.test(String(run.tag || ""))) {
+            if (stops.length === 16 && String(stops[0][1]) === "07:05" &&
+                String(stops[stops.length - 1][1]) === "07:49") old107 = true;
+          }
+        });
+        if (!hasNew && old107) {
+          state.data.routes[i] = fresh;
+          changed = true;
+        }
+      }
+    });
+    prefSet("migr95_107", "1");
+    if (changed) {
+      state.curManual = null;
+      state.curHold = null;
+      state.curHoldKey = null;
+      state.times = null;
+      state.rows = null;
+      state.listKey = null;
+      state.plateKey = null;
+      state.timesKey = null;
+      gpsAt = -1;
+      gpsMin = 9999;
+      state.gpsArmed = -1;
+      saveData(state.data);
+    }
+    return changed;
+  }
+
+  /* 16/4,2 (будни): с рейса 8 время на остановках сдвинулось на минуту
+     раньше. Заменяем сохранённый график 16/4,2 свежим из каталога,
+     если он ещё со старыми временами и не правился вручную. */
+  function migrateR1642Route() {
+    if (prefGet("migr1642") === "1") return false;
+    var d = gcData();
+    if (!d || !state.data || !Array.isArray(state.data.routes)) return false;
+    var it = null;
+    (d.items || []).forEach(function (x) {
+      if (String(x.c) === "16/4" && String(x.s) === "2") it = x;
+    });
+    if (!it) return false;
+    var fresh = gcBuildRoute(it);
+    if (!fresh) return false;
+    var wantDays = dayKey(gcDaysText(it.d));
+    var rawDays = dayKey(it.d);
+    var changed = false;
+    state.data.routes.forEach(function (r, i) {
+      var inf = r.info || {};
+      if (String(r.route) === "16" && String(inf.graph) === "4" && String(inf.shift) === "2" &&
+          (dayKey(inf.days) === wantDays || dayKey(inf.days) === rawDays)) {
+        var oldTimes = false;
+        var newTimes = false;
+        (r.runs || []).forEach(function (run) {
+          var stops = run.stops || [];
+          if (!stops.length) return;
+          var first = String(stops[0][0] || "").toLowerCase();
+          if (first === "кремль" && stops.length === 19) {
+            if (String(stops[0][1]) === "20:41") oldTimes = true;
+            if (String(stops[0][1]) === "20:40") newTimes = true;
+          }
+          if (first === "центр гимнастики" && stops.length === 18) {
+            if (String(stops[0][1]) === "21:15") oldTimes = true;
+            if (String(stops[0][1]) === "21:14") newTimes = true;
+          }
+        });
+        if (oldTimes && !newTimes) {
+          state.data.routes[i] = fresh;
+          changed = true;
+        }
+      }
+    });
+    prefSet("migr1642", "1");
+    if (changed) {
+      state.curManual = null;
+      state.curHold = null;
+      state.curHoldKey = null;
+      state.times = null;
+      state.rows = null;
+      state.listKey = null;
+      state.plateKey = null;
+      state.timesKey = null;
+      gpsAt = -1;
+      gpsMin = 9999;
+      state.gpsArmed = -1;
+      saveData(state.data);
+    }
+    return changed;
+  }
+
   /* Маршрут 2: схема движения изменилась, актуальных графиков пока нет.
      Убираем сохранённые записи и избранное, пока данные не появятся снова. */
   function migrateRemoveRoute2() {
@@ -8225,6 +8338,8 @@ html.light:not(.ny-on) header{
     try { migrate19v2(); } catch (e) {}
     try { migrateRemoveRoute2(); } catch (e) {}
     try { migrateR92Fix(); } catch (e) {}
+    try { migrateR95Route107(); } catch (e) {}
+    try { migrateR1642Route(); } catch (e) {}
     try { syncCatalogOnly(); } catch (e) {}
     try { if (normalizeLabels(state.data)) saveData(state.data); } catch (e) {}
     try { saveData(state.data); } catch (e) {}
