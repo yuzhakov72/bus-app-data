@@ -2551,6 +2551,134 @@ html.light:not(.ny-on) header{
     }
   }
 
+  /* Горизонтальное оптическое центрирование номера по видимым краям глифов.
+     Центрирование по ширине строки не учитывает боковые поля цифр («1» шире слева,
+     «7» уже справа) и отрицательный letter-spacing, который браузер добавляет и после
+     последнего символа. */
+  function alignRouteGlyphX(el) {
+    if (!el) return;
+    var text = (el.textContent || "").trim();
+    if (!text) return;
+    var cs = getComputedStyle(el);
+    var ctx = alignRouteGlyph._ctx;
+    if (!ctx) { ctx = document.createElement("canvas").getContext("2d"); alignRouteGlyph._ctx = ctx; }
+    ctx.font = cs.fontStyle + " " + cs.fontWeight + " " + cs.fontSize + " " + cs.fontFamily;
+    var m = ctx.measureText(text);
+    if (m.actualBoundingBoxLeft == null || m.actualBoundingBoxRight == null) return;
+    var ls = parseFloat(cs.letterSpacing);
+    if (!isFinite(ls)) ls = 0;
+    var n = text.length;
+    var totalW = m.width + ls * n;
+    var inkLeft = -m.actualBoundingBoxLeft;
+    var inkRight = m.actualBoundingBoxRight + ls * Math.max(0, n - 1);
+    var shiftX = totalW / 2 - (inkLeft + inkRight) / 2;
+    if (Math.abs(shiftX) < 0.05) return;
+    var tm = /translateY\(([^)]+)\)/.exec(el.style.transform || "");
+    el.style.transform = "translate(" + shiftX.toFixed(2) + "px, " + (tm ? tm[1] : "0px") + ")";
+  }
+
+  /* Выравниваем визуальные промежутки вокруг косой черты в подписи «график/смена».
+     Косая черта наклонная, поэтому расстояния до соседних цифр сравниваем по ближайшим
+     точкам глифов (минимальное расстояние между штрихами), а не по ширине рамок. */
+  function measureSlashShift(cs, text, pos, sub, slash) {
+    var fs = parseFloat(cs.fontSize) || 0;
+    if (!fs) return 0;
+    var S = 6;
+    var ctx = alignRouteGlyph._ctx;
+    if (!ctx) { ctx = document.createElement("canvas").getContext("2d"); alignRouteGlyph._ctx = ctx; }
+    ctx.font = cs.fontStyle + " " + cs.fontWeight + " " + cs.fontSize + " " + cs.fontFamily;
+    var chars = [text.charAt(pos - 1), "/", text.charAt(pos + 1)];
+    var ls = parseFloat(cs.letterSpacing);
+    if (!isFinite(ls)) ls = 0;
+    var origins = [];
+    // Берём реальные позиции символов из вёрстки (а не пересчитываем по метрикам),
+    // чтобы отрисовка на canvas совпала с DOM.
+    var subRect = sub.getBoundingClientRect();
+    function charOrigin(node, fromEnd) {
+      if (node && node.nodeType === 3 && node.nodeValue.length) {
+        var rg = document.createRange();
+        var ci = fromEnd ? node.nodeValue.length - 1 : 0;
+        rg.setStart(node, ci);
+        rg.setEnd(node, ci + 1);
+        var rr = rg.getBoundingClientRect();
+        if (rr && rr.width) return rr.left - subRect.left;
+      }
+      return null;
+    }
+    var oL = charOrigin(slash.previousSibling, true);
+    var oR = charOrigin(slash.nextSibling, false);
+    var oS = slash.getBoundingClientRect().left - subRect.left;
+    if (oL !== null && oR !== null) {
+      origins = [oL, oS, oR];
+    } else {
+      var x = 0;
+      for (var i = 0; i < 3; i++) {
+        origins.push(x);
+        x += ctx.measureText(chars[i]).width + ls;
+      }
+    }
+    var pad = fs * 0.6;
+    var W = Math.ceil((pad * 2 + (sub.clientWidth || 70)) * S);
+    var H = Math.ceil(fs * 2.4 * S);
+    var baseline = Math.ceil(fs * 1.6 * S);
+    var c = document.createElement("canvas");
+    c.width = W; c.height = H;
+    var g = c.getContext("2d");
+    g.font = cs.fontStyle + " " + cs.fontWeight + " " + (fs * S) + "px " + cs.fontFamily;
+    g.fillStyle = "#000";
+    g.textBaseline = "alphabetic";
+    var masks = [];
+    for (var k = 0; k < 3; k++) {
+      g.clearRect(0, 0, W, H);
+      g.fillText(chars[k], (pad + origins[k]) * S, baseline);
+      var d = g.getImageData(0, 0, W, H).data;
+      var pts = [];
+      for (var yy = 1; yy < H - 1; yy++) {
+        for (var xx = 1; xx < W - 1; xx++) {
+          var idx = (yy * W + xx) * 4 + 3;
+          if (d[idx] <= 60) continue;
+          if (d[idx - 4] > 60 && d[idx + 4] > 60 && d[idx - W * 4] > 60 && d[idx + W * 4] > 60) continue;
+          pts.push(xx, yy);
+        }
+      }
+      masks.push(pts);
+    }
+    if (!masks[0].length || !masks[1].length || !masks[2].length) return 0;
+    function minDist(A, B) {
+      var best = 1e12;
+      for (var ai = 0; ai < A.length; ai += 2) {
+        var ax = A[ai], ay = A[ai + 1];
+        for (var bi = 0; bi < B.length; bi += 2) {
+          var dx = ax - B[bi], dy = ay - B[bi + 1];
+          var dd = dx * dx + dy * dy;
+          if (dd < best) best = dd;
+        }
+      }
+      return Math.sqrt(best) / S;
+    }
+    return (minDist(masks[1], masks[2]) - minDist(masks[0], masks[1])) / 2;
+  }
+
+  function alignRouteSubSlash(sub) {
+    if (!sub) return;
+    var slash = sub.querySelector(".rn-slash");
+    if (!slash) return;
+    slash.style.transform = "";
+    var text = (sub.textContent || "").trim();
+    var pos = text.indexOf("/");
+    if (pos <= 0 || pos >= text.length - 1) return;
+    var cs = getComputedStyle(sub);
+    var dpr = Math.max(2, Math.min(4, window.devicePixelRatio || 2));
+    var cache = alignRouteSubSlash._cache || (alignRouteSubSlash._cache = {});
+    var key = [cs.fontStyle, cs.fontWeight, cs.fontSize, cs.fontFamily, cs.letterSpacing, dpr, text].join("|");
+    var delta = cache[key];
+    if (delta === undefined) {
+      delta = measureSlashShift(cs, text, pos, sub, slash);
+      cache[key] = delta;
+    }
+    if (Math.abs(delta) > 0.05) slash.style.transform = "translateX(" + delta.toFixed(2) + "px)";
+  }
+
   function fitRouteNum() {
     var btn = $("routeBtn");
     if (!btn) return;
@@ -2592,7 +2720,12 @@ html.light:not(.ny-on) header{
        между цифрами получается дырка. Поджимаем только чисто числовые номера. */
     if (/^\d{2,}$/.test((el.textContent || "").trim())) el.style.letterSpacing = "-0.08em";
     alignRouteGlyph(el, "top");
-    if (sub) alignRouteGlyph(sub, "bottom");
+    alignRouteGlyphX(el);
+    if (sub) {
+      alignRouteGlyph(sub, "bottom");
+      alignRouteGlyphX(sub);
+      alignRouteSubSlash(sub);
+    }
   }
   window.fitRouteNum = fitRouteNum;
 
@@ -4492,7 +4625,7 @@ html.light:not(.ny-on) header{
     else if (rinfo.graph) gs = rinfo.graph;
     else if (rinfo.shift) gs = rinfo.shift;
     $("routeBtn").innerHTML = '<span class="rn-main">' + (r.route || "—") +
-      '</span>' + (gs ? '<span class="rn-sub">' + gs + '</span>' : '');
+      '</span>' + (gs ? '<span class="rn-sub">' + gs.replace("/", '<span class="rn-slash">/</span>') + '</span>' : '');
     fitRouteNum();
 
     if (state.plateKey !== state.routeIdx) {
@@ -5905,6 +6038,7 @@ html.light:not(.ny-on) header{
     if (it.b && it.b.length === 2 && it.b[0] && it.b[1]) brk.push([it.b[0], it.b[1]]);
     if (it.b2 && it.b2.length === 2 && it.b2[0] && it.b2[1]) brk.push([it.b2[0], it.b2[1]]);
     if (it.b3 && it.b3.length === 2 && it.b3[0] && it.b3[1]) brk.push([it.b3[0], it.b3[1]]);
+    if (it.b4 && it.b4.length === 2 && it.b4[0] && it.b4[1]) brk.push([it.b4[0], it.b4[1]]);
     if (brk.length) r.breaks = brk;
     return r;
   }
